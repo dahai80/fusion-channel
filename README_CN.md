@@ -16,9 +16,27 @@ fusion 有 48 个子项目，任何面向人的应用最终都需要 IM 通道�
 
 需要 Python >= 3.12（工作区 `.python-version` 固定为 3.12）。
 
+需要 Python >= 3.12（工作区 `.python-version` 固定为 3.12）。
+
 ```bash
+# 从 PyPI 安装（打 v-tag 后由 GitHub Actions Trusted Publishing 自动发布）：
+pip install fusion-channel            # webhook 路由再加 ",fastapi" extras
+
+# 从 Homebrew 安装（dahai80/homebrew-tap；装入独立 venv，提供 CLI）：
+brew tap dahai80/fusion-channel https://github.com/dahai80/homebrew-tap
+brew install fusion-channel
+
+# 开发模式（仓内可编辑安装 + 测试栈）：
 cd /Users/dahai/fusion && source .venv/bin/activate
-pip install -e ".[test]"        # webhook 路由再加 ,fastapi
+pip install -e ".[test]"
+```
+
+Homebrew（或任意带 CLI 的）安装后，提供诊断 CLI：
+
+```bash
+fusion-channel version                          # 打印版本
+fusion-channel check-config channels.yaml       # 校验配置 + 凭据（加载期验证）
+fusion-channel test-connection channels.yaml ops_dingtalk   # 运行通道 test_connection
 ```
 
 ## 支持的通道（第一批）

@@ -1,3 +1,6 @@
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as _pkg_version
+
 from fusion_channel.capabilities import ChannelCapabilities
 from fusion_channel.cards import CardRenderer, CommandParser
 from fusion_channel.config import ConfigError, load_config
@@ -32,7 +35,10 @@ from fusion_channel.registry import ChannelRegistry
 from fusion_channel.spi import CapabilityNotSupported, ChannelAdapter, CredentialField, FusionChannelError, GroupOps
 from fusion_channel.storage import ChannelStore, MemoryStore, SqliteStore
 
-__version__ = "0.1.0"
+try:
+    __version__ = _pkg_version("fusion-channel")
+except PackageNotFoundError:
+    __version__ = "0.0.0.dev0"
 
 __all__ = [
     "AESGCMCredentialProvider",
