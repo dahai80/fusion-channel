@@ -11,3 +11,4 @@ htmlcov/
 *.db
 *.sqlite3
 .remember/
+.DS_Store

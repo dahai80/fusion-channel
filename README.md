@@ -16,9 +16,27 @@ Design source: the PRD at `architecture/fusion-channel-prd-1025.md` and the prod
 
 Requires Python >= 3.12 (the workspace pins `.python-version` to 3.12).
 
+Requires Python >= 3.12 (the workspace pins `.python-version` to 3.12).
+
 ```bash
+# From PyPI (published on v-tags via GitHub Actions Trusted Publishing):
+pip install fusion-channel            # add ",fastapi" extras for the webhook router
+
+# From Homebrew (dahai80/homebrew-tap; installs into an isolated venv, exposes the CLI):
+brew tap dahai80/fusion-channel https://github.com/dahai80/homebrew-tap
+brew install fusion-channel
+
+# Development (in-tree editable install with the test stack):
 cd /Users/dahai/fusion && source .venv/bin/activate
-pip install -e ".[test]"        # add ,fastapi for the webhook router
+pip install -e ".[test]"
+```
+
+After a Homebrew (or any CLI-enabled) install, a diagnostics CLI is available:
+
+```bash
+fusion-channel version                          # print version
+fusion-channel check-config channels.yaml       # validate a config + credentials at load
+fusion-channel test-connection channels.yaml ops_dingtalk   # run a channel's test_connection
 ```
 
 ## Supported channels (first batch)
