@@ -4,8 +4,8 @@ class FusionChannel < Formula
   include Language::Python::Virtualenv
   desc "Unified messaging channel access layer for the Fusion ecosystem"
   homepage "https://github.com/dahai80/fusion-channel"
-  url "https://pypi.io/packages/source/f/fusion-channel/fusion_channel-0.1.7.tar.gz"
-  sha256 "c85e63f6822b2c0f8f26ad8caa2ad775c07ee3229a80ce5f339d2ae784bb5ef6"
+  url "https://pypi.io/packages/source/f/fusion-channel/fusion_channel-0.1.8.tar.gz"
+  sha256 "cacb5b0917305332dce9de4c2227e226c2bf1bc051ec424e2d59ffcdce03ff20"
   license "Apache-2.0"
 
   depends_on "python@3.12"
