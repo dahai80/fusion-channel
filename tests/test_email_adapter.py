@@ -319,3 +319,119 @@ async def test_default_imap_fetch_is_read_only_peek():
     actions = [c[0] for c in calls]
     assert "store" not in actions
     assert calls[[c[0] for c in calls].index("select")][2] is True
+
+
+class FakeReadonlyConn:
+    # UID-level fake for the read-side surface: asserts BODY.PEEK fetches
+    # and records every op so tests can prove no flag mutation.
+
+    def __init__(self, messages: dict[str, bytes]):
+        self.messages = messages
+        self.ops: list[tuple] = []
+
+    def login(self, username, password):
+        self.ops.append(("login", username))
+
+    def select(self, folder, readonly=False):
+        self.ops.append(("select", folder, readonly))
+        assert readonly is True, "read-side surface must open readonly sessions"
+
+    def uid(self, command, *args):
+        self.ops.append(("uid", command, *args))
+        if command == "search":
+            uids = sorted(self.messages, key=int)
+            return "OK", [b" ".join(u.encode() for u in uids)]
+        if command == "fetch":
+            uid = args[0].decode() if isinstance(args[0], bytes) else str(args[0])
+            spec = args[1]
+            assert "BODY.PEEK" in spec, f"read-side fetch must use PEEK, got {spec}"
+            assert "RFC822" not in spec
+            if uid not in self.messages:
+                return "OK", [None]
+            return "OK", [(uid.encode(), self.messages[uid])]
+        raise AssertionError(f"unexpected uid command {command}")
+
+    def logout(self):
+        self.ops.append(("logout",))
+        return "BYE", [b""]
+
+
+def _mime(uid_num: int, message_id: str, subject: str) -> bytes:
+    return (
+        b"From: Alice Supplier <alice@supplier.com>\r\n"
+        b"To: ops@corp.com\r\n"
+        + f"Message-ID: {message_id}\r\n".encode()
+        + f"Subject: {subject}\r\n".encode()
+        + b"Date: Fri, 25 Dec 2026 08:00:00 +0000\r\n"
+        b"Content-Type: text/plain; charset=utf-8\r\n\r\nbody\r\n"
+    )
+
+
+def _read_adapter(messages, limit_clamp_probe=False):
+    conn = FakeReadonlyConn(messages)
+    adapter = EmailImapAdapter(
+        "ops-mail",
+        {"host": "imap.corp.com", "username": "ops@corp.com", "password": "pw"},
+        {"imap_open": lambda: conn},
+    )
+    return adapter, conn
+
+
+async def test_read_side_list_newest_first_readonly():
+    messages = {
+        "1": _mime(1, "<m-1@x>", "Oldest"),
+        "2": _mime(2, "<m-2@x>", "Middle"),
+        "3": _mime(3, "<m-3@x>", "Newest"),
+    }
+    adapter, conn = _read_adapter(messages)
+    rows = await adapter.list(limit=2)
+    assert [r["subject"] for r in rows] == ["Newest", "Middle"]
+    assert rows[0]["uid"] == "3"
+    assert rows[0]["message_id"] == "<m-3@x>"
+    assert rows[0]["from_address"] == "alice@supplier.com"
+    assert rows[0]["from_name"] == "Alice Supplier"
+    fetch_specs = [op[3] for op in conn.ops if op[0] == "uid" and op[1] == "fetch"]
+    assert fetch_specs and all("BODY.PEEK[HEADER]" in s for s in fetch_specs)
+    assert not any(op[0] == "store" for op in conn.ops)
+
+
+async def test_read_side_list_clamps_limit_1_to_50():
+    messages = {str(i): _mime(i, f"<m-{i}@x>", f"S{i}") for i in range(1, 61)}
+    adapter, conn = _read_adapter(messages)
+    rows = await adapter.list(limit=100)
+    assert len(rows) == 50
+    assert rows[0]["uid"] == "60"
+    single = await adapter.list(limit=0)
+    assert len(single) == 1 and single[0]["uid"] == "60"
+
+
+async def test_read_side_list_missing_credentials():
+    adapter = EmailImapAdapter("ops-mail", {}, {"imap_open": lambda: FakeReadonlyConn({})})
+    assert await adapter.list() == []
+
+
+async def test_read_side_fetch_returns_full_mime_readonly():
+    messages = {"7": _mime(7, "<m-7@x>", "Target")}
+    adapter, conn = _read_adapter(messages)
+    raw = await adapter.fetch("7")
+    assert raw is not None and b"<m-7@x>" in raw
+    fetch_specs = [op[3] for op in conn.ops if op[0] == "uid" and op[1] == "fetch"]
+    assert fetch_specs == ["(BODY.PEEK[])"]
+    assert not any(op[0] == "store" for op in conn.ops)
+    assert await adapter.fetch("999") is None
+
+
+async def test_read_side_fetch_feeds_parse_inbound():
+    messages = {"7": _mime(7, "<m-7@x>", "Target")}
+    adapter, _ = _read_adapter(messages)
+    raw = await adapter.fetch("7")
+    from fusion_channel.models import ChannelRequest
+
+    envelope = adapter.parse_inbound(ChannelRequest(method="POST", url="imap://x", body=raw))
+    assert envelope.message_id == "<m-7@x>"
+    assert envelope.sender.external_id == "alice@supplier.com"
+
+
+async def test_read_side_fetch_missing_credentials():
+    adapter = EmailImapAdapter("ops-mail", {}, {"imap_open": lambda: FakeReadonlyConn({})})
+    assert await adapter.fetch("1") is None

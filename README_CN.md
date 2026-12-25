@@ -4,7 +4,7 @@
 
 fusion 生态的统一 IM/短信通道接入库。任何 fusion 应用借助它即可获得**收消息、发消息、进群、被 @、弹审批按钮**的能力——验签、去重、outbox 重试、频控、归档、身份映射全部内置。
 
-> 状态：v0.1.9 —— M1–M3 范围已落地（核心抽象 + 14 个适配器，含拉取式邮件），并完成平台 P6 结算（issue #10）：`freelancer_scout` 源适配器、`ntfy_notify` 汇适配器、只读 IMAP 摄入（`BODY.PEEK[]`，绝不改写邮箱状态）、`POST /v1/channel/ingest` + 消费方注册 webhook sink 扇出。M4 桥服务按 PRD 决策**暂不建设**（库优先）；M5 生态推广由各消费应用在自己的仓库内完成。
+> 状态：v0.1.10 —— M1–M3 范围已落地（核心抽象 + 14 个适配器，含拉取式邮件），并完成平台 P6 结算（issue #10）：`freelancer_scout` 源适配器、`ntfy_notify` 汇适配器、只读 IMAP 摄入（`BODY.PEEK[]`，绝不改写邮箱状态）、`POST /v1/channel/ingest` + 消费方注册 webhook sink 扇出。M4 桥服务按 PRD 决策**暂不建设**（库优先）；M5 生态推广由各消费应用在自己的仓库内完成。
 
 ## 为什么需要它
 
