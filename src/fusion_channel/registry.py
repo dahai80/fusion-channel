@@ -59,6 +59,8 @@ class ChannelRegistry:
         self.command_parser = CommandParser()
         self._message_handlers: list[MessageHandler] = []
         self._interaction_handlers: list[InteractionHandler] = []
+        self.webhook_sinks: list[str] = []
+        self.webhook_transport = None
 
     @classmethod
     def from_config(
@@ -241,8 +243,40 @@ class ChannelRegistry:
             except Exception as exc:
                 logger.error("message handler failed channel=%s err=%s", channel_id, exc)
 
+        await self._dispatch_webhook_sinks(envelope)
+
         response = adapter.webhook_response(request, envelope) or WebhookResponse()
         return HandleInboundResult(envelope, response)
+
+    # ---- webhook sinks ----
+
+    def register_webhook_sink(self, url: str) -> None:
+        # Consumer-registered delivery targets (PRD P6 ingest): every
+        # accepted inbound envelope is POSTed to each sink, best effort.
+        if not url.startswith("https://") and not url.startswith("http://localhost"):
+            raise ConfigError(f"webhook sink must be https (or http://localhost): {url}")
+        self.webhook_sinks.append(url)
+        logger.info("webhook sink registered url=%s", url)
+
+    async def _dispatch_webhook_sinks(self, envelope: InboundEnvelope) -> None:
+        if not self.webhook_sinks:
+            return
+        import httpx
+
+        payload = {"channel_id": envelope.channel_id, "event": envelope.model_dump(mode="json")}
+        kwargs: dict = {}
+        if self.webhook_transport is not None:
+            kwargs["transport"] = self.webhook_transport
+        async with httpx.AsyncClient(**kwargs) as client:
+            for url in self.webhook_sinks:
+                try:
+                    response = await client.post(url, json=payload, timeout=10.0)
+                    if response.status_code >= 300:
+                        logger.error("webhook sink rejected url=%s status=%d", url, response.status_code)
+                    else:
+                        logger.info("webhook sink delivered url=%s", url)
+                except Exception as exc:
+                    logger.error("webhook sink failed url=%s err=%s", url, exc)
 
     async def _reject(self, channel_id: str, request: ChannelRequest, reason: str) -> None:
         # Query strings carry verify tokens; strip them. json_body is capped

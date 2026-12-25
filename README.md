@@ -4,7 +4,7 @@
 
 Unified messaging channel access layer for the Fusion ecosystem ("一核九端"). One library gives any Fusion application the ability to **receive, send, join groups, be @-mentioned, and push approval buttons** across SMS and IM providers — with verification, dedup, outbox retry, rate limiting, archiving, and identity mapping built in.
 
-> Status: v0.1.7 — M1–M3 scope landed (core abstractions + 12 first-batch adapters, including pull-mode email). The M4 bridge service is intentionally **not** built yet (library-first per the PRD); M5 ecosystem adoption happens inside consumer projects.
+> Status: v0.1.9 — M1–M3 scope landed (core abstractions + 14 adapters, including pull-mode email) plus the platform P6 settlement (issue #10): `freelancer_scout` source adapter, `ntfy_notify` sink adapter, read-only IMAP ingest (`BODY.PEEK[]`, never mutates mailbox state), and `POST /v1/channel/ingest` with consumer-registered webhook-sink fan-out. The M4 bridge service is intentionally **not** built yet (library-first per the PRD); M5 ecosystem adoption happens inside consumer projects.
 
 ## Why
 
@@ -55,6 +55,8 @@ fusion-channel test-connection channels.yaml ops_dingtalk   # run a channel's te
 | `email_imap` | Email (IMAP/SMTP) | transport auth (TLS + login) | fallback text | – |
 | `graph_mail` | Microsoft 365 / Exchange Online (Graph API, OAuth2 client credentials) | transport auth (OAuth2 + TLS) | fallback text | – |
 | `gmail_api` | Gmail / Google Workspace (Gmail API, OAuth2 refresh token) | transport auth (OAuth2 + TLS) | fallback text | – |
+| `freelancer_scout` | Freelancer.com active-project search (pull-mode source) | transport auth (TLS + OAuth header, read-only GET) | n/a (source-only) | – |
+| `ntfy_notify` | ntfy notification fan-out (sink-only) | n/a (sink-only) | fallback text | – |
 
 **Compliance red line:** no personal-WeChat reverse-engineered protocols. Official APIs only.
 
@@ -107,12 +109,14 @@ sent = await registry.outbox.flush_once()  # or run_loop() in background
 user = registry.identify("family_twilio", "+15550000001")
 ```
 
+Platform P6 (issue #10): `freelancer_scout` is a read-only source adapter — it polls the official Freelancer.com active-projects API (GET only, OAuth token rides a header and never survives a cross-origin redirect) and normalizes projects into acquisition-candidate leads (message id `freelancer:<project_id>`, excluded-currency drop default `INR`, per-run dedup, short-page pagination stop). Tests inject `config["scout_fetch"]` instead of the network; the poll interval default lives in `POLL_INTERVAL_DEFAULT` (7200s). `ntfy_notify` is the sink-side counterpart of console `businessnotify.go`: it publishes `{topic, title, message, tags=kind}` JSON with an optional Bearer token, best effort by contract — a rejected or unreachable ntfy yields a `SendResult` error for the outbox backoff, never an exception. Raw events can also enter the pipeline without a webhook: mount `build_ingest_router(registry)` and POST `/v1/channel/ingest` with `{"channel_id": ..., "payload": {...}}`; every accepted envelope fans out to consumer-registered webhook sinks via `registry.register_webhook_sink(url)` (https or `http://localhost` only, best-effort delivery with logged failures). IMAP ingest is strictly read-only: `select(readonly=True)` plus `BODY.PEEK[]` fetch, so mailbox state is never mutated.
+
 Full runnable example: `examples/approve_bot.py` with `examples/channels.yaml`. Wiring a consumer service (outbox worker lifecycle, delivery-status receipts, Postgres-backed store, credential isolation): `docs/consumer-integration.md`.
 
 ## Architecture
 
 ```
-ChannelRegistry ── ChannelAdapter(SPI) ── 12 provider adapters
+ChannelRegistry ── ChannelAdapter(SPI) ── 14 provider adapters
       │                  │
 IdentityMapper    SignatureVerifier (per-channel policy)
       │                  │
@@ -190,6 +194,11 @@ Test coverage highlights:
 - Outbound E2E via `httpx.MockTransport`: Twilio/Feishu/Slack provider payload shapes asserted; `test_connection()` smoke-tested per adapter (DingTalk's is static — a robot send always lands in a real group).
 - Email (`email_imap`): MIME parse (text extraction, attachments, In-Reply-To threading), SMTP send with subject/In-Reply-To headers, fake-transport E2E through `registry.poll()` including dedup on re-poll, fetch-error isolation, card-fallback outbox send, polling worker lifecycle.
 - Microsoft 365 (`graph_mail`): mocked Graph HTTP via `httpx.MockTransport` — OAuth2 client-credentials token fetch + caching + 401 refresh, unread list → MIME fetch → mark-read verified, Graph attachment refs into `MediaRef`, `download_attachment()` bytes, registry poll dispatch + dedup on re-poll, mark-read-failure dedup fallback, `sendMail` payload shape, credentials-missing and provider-error paths.
+- Freelancer scout (`freelancer_scout`): conformance tests ported from the console scout fixture suite — read-only official request shape, anonymous no-token, cross-origin redirect OAuth drop and stuck-header refusal, network errors never leak the token, typed TLS/DNS boundary failures, API/JSON errors visible, currency exclusion, in-run dedup, invalid project id, pagination stop, empty page, update semantics; adapter poll → `handle_inbound` with `freelancer:<id>` dedup, no-transport no-op, source-only send rejection.
+- ntfy sink (`ntfy_notify`): MockTransport send with kind tags and title precedence, Bearer token only when configured, missing topic / non-200 / unreachable transport best-effort errors, custom base URL, static `test_connection`, registry outbox send, sink-only `parse_inbound` guard, matrix registration.
+- Ingest endpoint (`/v1/channel/ingest`): accepted normalized lead, unknown channel 404, missing `channel_id` 400, invalid JSON 400, duplicate counted not dropped, webhook-sink fan-out with payload assertion, sink failure / non-2xx never breaks acceptance, https-only sink validation, health probe.
+- IMAP read-only: default fetch monkeypatch asserts `BODY.PEEK[]` (no `RFC822`), readonly select, and no `store` flag calls.
+
 - Gmail (`gmail_api`): mocked Gmail HTTP via `httpx.MockTransport` — OAuth2 refresh-token token fetch + caching + 401 refresh, label list → `format=full` fetch → `modifyLabels` UNREAD-strip verified, historyId incremental sync + 404 gap fallback to full list, 429 backoff on list and per-message fetch, `threadId`/`In-Reply-To` threading, `download_attachment()` bytes, registry poll dispatch + dedup on re-poll, label-strip-failure dedup fallback, `messages.send` raw MIME shape, `drafts.create` draft mode, credentials-missing and provider-error paths.
 - Live provider calls require sandbox credentials and are marked `integration` (excluded by default): Feishu tenant-token handshake; QQ Mail real IMAP/SMTP E2E (login + poll + dedup on the live INBOX, SMTP send-to-self with loopback receive, env-based credentials `FUSION_CHANNEL_QQ_EMAIL` / `FUSION_CHANNEL_QQ_AUTH_CODE`).
 

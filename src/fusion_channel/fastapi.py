@@ -103,3 +103,60 @@ def build_channel_router(registry: ChannelRegistry, prefix: str = "/webhook") ->
         return _to_response(response)
 
     return router
+
+
+async def build_ingest_request(payload: dict) -> ChannelRequest:
+    # Platform P6 ingest: raw inbound events enter the channel pipeline as
+    # synthesized POST requests. json_body carries the parsed event so
+    # adapters with structured payloads (scout leads) parse it directly.
+    return ChannelRequest(
+        method="POST",
+        url="ingest://fusion-channel/" + str(payload.get("channel_id", "")),
+        body=json.dumps(payload.get("payload", {}), ensure_ascii=False).encode("utf-8"),
+        json_body=payload.get("payload"),
+    )
+
+
+def build_ingest_router(registry: ChannelRegistry, prefix: str = "/v1/channel") -> APIRouter:
+    # POST /v1/channel/ingest: {"channel_id": "...", "payload": {...}} ->
+    # registry.handle_inbound; deliveries fan out to consumer-registered
+    # webhook sinks (registry.register_webhook_sink) and flow templates.
+    router = APIRouter(tags=["fusion-channel"])
+
+    @router.post(prefix + "/ingest")
+    async def channel_ingest(request: Request):
+        content_length = request.headers.get("content-length", "")
+        if content_length.isdigit() and int(content_length) > MAX_BODY_BYTES:
+            logger.warning("ingest body too large bytes=%s", content_length)
+            return JSONResponse({"error": "payload too large"}, status_code=413)
+        try:
+            payload = await request.json()
+        except Exception:
+            return JSONResponse({"error": "invalid json"}, status_code=400)
+        if not isinstance(payload, dict) or not payload.get("channel_id"):
+            return JSONResponse({"error": "channel_id required"}, status_code=400)
+        if len(json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")) > MAX_BODY_BYTES:
+            logger.warning("ingest body too large channel=%s", payload.get("channel_id"))
+            return JSONResponse({"error": "payload too large"}, status_code=413)
+        channel_request = await build_ingest_request(payload)
+        try:
+            result = await registry.handle_inbound(payload["channel_id"], channel_request)
+        except Exception as exc:
+            logger.exception("ingest internal error channel=%s err=%s", payload["channel_id"], exc)
+            return JSONResponse({"error": "internal error"}, status_code=400)
+        if result.envelope is not None:
+            return JSONResponse(
+                {
+                    "status": "accepted",
+                    "message_id": result.envelope.message_id,
+                },
+                status_code=200,
+            )
+        status = result.response.status_code
+        return JSONResponse({"status": result.reason or "rejected"}, status_code=status)
+
+    @router.get(prefix + "/ingest/health")
+    async def ingest_health():
+        return JSONResponse({"sinks": len(registry.webhook_sinks)})
+
+    return router

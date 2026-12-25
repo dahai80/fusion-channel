@@ -137,7 +137,14 @@ def test_capability_matrix_covers_all_adapters():
     for adapter_id in ADAPTERS:
         assert adapter_id in CAPABILITY_MATRIX, f"adapter {adapter_id} missing from capability matrix"
         caps = ADAPTERS[adapter_id].capabilities()
-        assert caps.CAN_SEND is True
+        # Source-only (freelancer_scout) receive but never send; sink-only
+        # (ntfy_notify) send but never receive.
+        if adapter_id == "freelancer_scout":
+            assert caps.CAN_SEND is False and caps.CAN_RECEIVE is True
+        elif adapter_id == "ntfy_notify":
+            assert caps.CAN_SEND is True and caps.CAN_RECEIVE is False
+        else:
+            assert caps.CAN_SEND is True
         assert caps.CAN_CARDS in ("full", "partial", "none")
 
 
