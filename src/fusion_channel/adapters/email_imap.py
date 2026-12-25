@@ -110,6 +110,68 @@ class EmailImapAdapter(ChannelAdapter):
         logger.info("email polled channel=%s fetched=%d", self.channel_id, len(raws))
         return [ChannelRequest(method="POST", url=f"imap://{host}/{folder}", body=raw) for raw in raws]
 
+    # ---- read-side surface (issue #12, factory-ai P6 cutover) ----
+
+    def _open_readonly(self):
+        # Injectable for tests via config["imap_open"]; the default opens an
+        # IMAP4_SSL session with a READONLY select — the read-side methods
+        # below can never mutate mailbox state, independent of BODY.PEEK.
+        opener = self.config.get("imap_open") or _default_imap_open(
+            self.credentials.get("host", ""),
+            int(self.credentials.get("imap_port", "993")),
+            self.credentials.get("username", ""),
+            self.credentials.get("password", ""),
+            self.config.get("folder", "INBOX"),
+        )
+        return asyncio.to_thread(opener)
+
+    async def list(self, limit: int = 20) -> list[dict]:
+        # Newest-N message headers, newest first, read-only: BODY.PEEK[HEADER]
+        # never sets \Seen and the session carries no cursor. Consumer-owned
+        # dedup state (UID cursors) is untouched — browse must not advance it.
+        limit = max(1, min(int(limit), 50))
+        host = self.credentials.get("host", "")
+        username = self.credentials.get("username", "")
+        if not host or not username:
+            logger.warning("email list skipped, credentials missing channel=%s", self.channel_id)
+            return []
+        conn = await self._open_readonly()
+        try:
+            status, data = await asyncio.to_thread(conn.uid, "search", None, "ALL")
+            if status != "OK" or not data or not data[0]:
+                return []
+            uids = data[0].split()[-limit:][::-1]
+            rows: list[dict] = []
+            for uid in uids:
+                status, msg_data = await asyncio.to_thread(conn.uid, "fetch", uid, "(BODY.PEEK[HEADER])")
+                if status != "OK" or not msg_data or msg_data[0] is None:
+                    rows.append({"uid": uid.decode()})
+                    continue
+                rows.append(_header_row(uid.decode(), msg_data[0][1]))
+            logger.info("email listed channel=%s rows=%d", self.channel_id, len(rows))
+            return rows
+        finally:
+            await asyncio.to_thread(conn.logout)
+
+    async def fetch(self, uid: str) -> bytes | None:
+        # One message by UID, full MIME, read-only (BODY.PEEK[]). No flag
+        # writes, no cursor side effects; the caller runs the regular ingest.
+        host = self.credentials.get("host", "")
+        username = self.credentials.get("username", "")
+        if not host or not username:
+            logger.warning("email fetch skipped, credentials missing channel=%s", self.channel_id)
+            return None
+        conn = await self._open_readonly()
+        try:
+            status, msg_data = await asyncio.to_thread(conn.uid, "fetch", str(uid).strip(), "(BODY.PEEK[])")
+            if status != "OK" or not msg_data or msg_data[0] is None:
+                logger.info("email fetch miss channel=%s uid=%s", self.channel_id, uid)
+                return None
+            logger.info("email fetched channel=%s uid=%s bytes=%d", self.channel_id, uid, len(msg_data[0][1]))
+            return msg_data[0][1]
+        finally:
+            await asyncio.to_thread(conn.logout)
+
     async def send(self, message: OutboundMessage) -> SendResult:
         rendered = message.meta.get("rendered") or {}
         text = rendered.get("text") or message.text
@@ -176,14 +238,29 @@ def _build_mime(from_addr: str, to_addr: str, subject: str, text: str, reply_to:
     return mime.as_bytes()
 
 
-def _default_imap_fetch(host: str, port: int, username: str, password: str, folder: str, limit: int):
+def _default_imap_open(host: str, port: int, username: str, password: str, folder: str):
+    # One shared readonly-session factory for the read-side surface and the
+    # poll fetch: login + select(readonly=True) never mutate mailbox state.
     import imaplib
 
-    def fetch() -> list[bytes]:
+    def open() -> imaplib.IMAP4_SSL:
         conn = imaplib.IMAP4_SSL(host, port)
         try:
             conn.login(username, password)
             conn.select(folder, readonly=True)
+            return conn
+        except Exception:
+            with contextlib.suppress(Exception):
+                conn.logout()
+            raise
+
+    return open
+
+
+def _default_imap_fetch(host: str, port: int, username: str, password: str, folder: str, limit: int):
+    def fetch() -> list[bytes]:
+        conn = _default_imap_open(host, port, username, password, folder)()
+        try:
             status, data = conn.search(None, "UNSEEN")
             if status != "OK":
                 return []
@@ -201,6 +278,19 @@ def _default_imap_fetch(host: str, port: int, username: str, password: str, fold
                 conn.logout()
 
     return fetch
+
+
+def _header_row(uid: str, header_bytes: bytes) -> dict:
+    msg = BytesParser(policy=policy.default).parsebytes(header_bytes)
+    from_name, from_addr = parseaddr(str(msg.get("From", "")))
+    return {
+        "uid": uid,
+        "message_id": str(msg.get("Message-ID", "")).strip(),
+        "subject": str(msg.get("Subject", "") or "").strip(),
+        "from_address": from_addr,
+        "from_name": from_name or None,
+        "date": str(msg.get("Date", "") or "").strip(),
+    }
 
 
 def _default_smtp_send(host: str, port: int, username: str, password: str):
