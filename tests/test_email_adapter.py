@@ -271,3 +271,51 @@ async def test_start_polling_lifecycle():
     await asyncio.sleep(0.15)
     await registry.close()
     assert len(got) >= 1
+
+
+async def test_default_imap_fetch_is_read_only_peek():
+    # P6 hard constraint: IMAP ingest must never mutate mailbox state.
+    # BODY.PEEK[] never sets \Seen even if the readonly select were lost;
+    # RFC822 would. No store/flag calls allowed.
+    calls = []
+
+    class FakeConn:
+        def __init__(self, host, port):
+            calls.append(("connect", host, port))
+
+        def login(self, username, password):
+            calls.append(("login", username))
+
+        def select(self, folder, readonly=False):
+            calls.append(("select", folder, readonly))
+            assert readonly is True
+            return "OK", [b"1"]
+
+        def search(self, charset, criteria):
+            calls.append(("search", criteria))
+            return "OK", [b"1 2"]
+
+        def fetch(self, num, spec):
+            calls.append(("fetch", num, spec))
+            assert "BODY.PEEK" in spec, "fetch must use BODY.PEEK[] to keep read-only"
+            assert "RFC822" not in spec
+            return "OK", [(b"1", b"From: a@b.c\r\nSubject: s\r\n\r\nbody")]
+
+        def logout(self):
+            calls.append(("logout",))
+
+    import imaplib
+
+    original = imaplib.IMAP4_SSL
+    imaplib.IMAP4_SSL = FakeConn
+    try:
+        from fusion_channel.adapters.email_imap import _default_imap_fetch
+
+        fetch = _default_imap_fetch("imap.qq.com", 993, "user", "pass", "INBOX", 20)
+        raws = await asyncio.to_thread(fetch)
+    finally:
+        imaplib.IMAP4_SSL = original
+    assert len(raws) == 2
+    actions = [c[0] for c in calls]
+    assert "store" not in actions
+    assert calls[[c[0] for c in calls].index("select")][2] is True

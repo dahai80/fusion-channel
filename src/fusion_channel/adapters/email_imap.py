@@ -190,7 +190,9 @@ def _default_imap_fetch(host: str, port: int, username: str, password: str, fold
             ids = data[0].split()[-limit:]
             out: list[bytes] = []
             for num in ids:
-                status, msg_data = conn.fetch(num, "(RFC822)")
+                # BODY.PEEK[] never sets \Seen; combined with the readonly
+                # select above, the fetch path cannot mutate mailbox state.
+                status, msg_data = conn.fetch(num, "(BODY.PEEK[])")
                 if status == "OK" and msg_data and msg_data[0] is not None:
                     out.append(msg_data[0][1])
             return out

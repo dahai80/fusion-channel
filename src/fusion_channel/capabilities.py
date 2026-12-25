@@ -164,6 +164,28 @@ CAPABILITY_MATRIX: dict[str, dict] = {
         "CAN_RECEIPT": False,
         "CAN_THREADS": True,
     },
+    "freelancer_scout": {
+        "CAN_RECEIVE": True,
+        "CAN_SEND": False,
+        "CAN_GROUP": False,
+        "CAN_BOT": False,
+        "CAN_MENTION": False,
+        "CAN_CARDS": "none",
+        "CAN_MEDIA": False,
+        "CAN_RECEIPT": False,
+        "CAN_THREADS": False,
+    },
+    "ntfy_notify": {
+        "CAN_RECEIVE": False,
+        "CAN_SEND": True,
+        "CAN_GROUP": False,
+        "CAN_BOT": False,
+        "CAN_MENTION": False,
+        "CAN_CARDS": "none",
+        "CAN_MEDIA": False,
+        "CAN_RECEIPT": False,
+        "CAN_THREADS": False,
+    },
 }
 
 
